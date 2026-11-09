@@ -83,3 +83,10 @@ to try. STA cannot judge the tap: the XDC models a 2.4 ns eye (`-min 1.2 -max
 4.8`, a lower bound from the 56 MHz sweep) and closes with tap 16; the tap is
 re-tuned against the real decode, not against STA. Do not remove the IDELAY: a
 direct IBUF→IDDR front end is what failed at 75 MHz.
+## Edge-aligned targets at low pin clocks
+The S32K358 (S32K3X8EVB-Q289, standard plus pads) changes its data WITH the TRACECLK edge and
+cannot run faster than 25 MHz. No IDELAY tap or MMCM phase reaches the middle of a 41 ns half
+period, so the bitstream also has an oversampling capture (`rtl/trace_oversample.v`, CSR
+0x18..0x1B, `docs/04-oversampling-capture.md`): the pins are sampled at 200 MHz and a nibble is
+taken a set number of cycles after each edge. It is a run-time switch (`cortrace fpga ctrl
+oversample on|off`); `calibrate --mode auto` falls back to it when no tap or phase decodes.
