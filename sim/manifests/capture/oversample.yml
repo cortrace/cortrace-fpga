@@ -1,0 +1,9 @@
+name: oversample
+description: "200 MHz oversampling capture of an edge-aligned 12 MHz trace port: bytes exact, ringing rejected, spacings measured"
+sources:
+  - sim/tb/tb_oversample.v
+  - rtl/trace_oversample.v
+expect:
+  contains: "RESULT=ALL_PASS"
+tags: [capture]
+timeout_s: 60

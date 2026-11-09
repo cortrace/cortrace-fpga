@@ -37,6 +37,13 @@
 //   0x16  any write: reset the sampling MMCM (relock, phase back to the target)
 //   0x17  sampling clock source (USE_MMCM=2 builds): 0 = TRACECLK direct (power-on),
 //         1 = the MMCM. Re-arm after changing it.
+//   0x18  oversampling capture (trace_oversample): bit0 = on (the pins are
+//         sampled at 200 MHz and a nibble taken after each TRACECLK edge, for
+//         edge-aligned targets; the IDDR path is bypassed), bit1 = majority of
+//         three samples. Power-on 0.
+//   0x19  oversampling: sample point, cycles after the edge (0..31, power-on 5)
+//   0x1A  oversampling: dead time after an accepted edge, cycles (0..31, power-on 3)
+//   0x1B  oversampling: any write clears its status (spacings, rejects)
 //
 // Readouts (:5001, 0xFF page):
 //   0xFF50..0xFF6F  DDR-ring status (magic 0xD1) — SAME AS ddr_ring_selftest
@@ -56,6 +63,13 @@
 //   0xFF96/0xFF97   MMCM phase reached, signed 10 bit (low, high[1:0])
 //   0xFF98          MMCM lock-loss count (saturating)
 //   0xFF99          sampling clock source in use (CSR 0x17); 0 on other builds
+//   0xFF9A          FEATURES2: bit0 oversampling capture (CSR 0x18..0x1B)
+//   0xFF9B/0xFF9C   oversampling: spacing of the last rising->falling and
+//                   falling->rising TRACECLK edge, clk200 cycles (255 = saturated)
+//   0xFF9D/0xFF9E   oversampling: edges rejected by the dead time (LE, saturating)
+//   0xFF9F/0xFFA0   oversampling: bytes produced (LE, wraps)
+//   0xFFA1          oversampling settings {6'b0, vote, on}
+//   0xFFA2/0xFFA3   oversampling sample point, dead time
 //   -- from dbg_regfile (existing) at 0xFF10..0xFF4F
 //
 // r39 lesson embedded: STREAM_PKT_BYTES is bound to (PKT = PAYLOAD + 4),
@@ -229,6 +243,11 @@ module trace_ddr_stream_top #(
     reg signed [9:0] mm_phase_125 = 0; // 0x14/0x15 (MMCM fine phase target)
     reg         mm_relock_125 = 0;   // 0x16 (toggles: MMCM reset request)
     reg         clk_sel_125 = 0;     // 0x17 (USE_MMCM=2: 1 = MMCM sampling clock)
+    reg         os_en_125 = 0;       // 0x18 bit0 (oversampling capture)
+    reg         os_vote_125 = 0;     // 0x18 bit1
+    reg  [4:0]  os_dly_125 = 5'd5;   // 0x19
+    reg  [4:0]  os_blank_125 = 5'd3; // 0x1A
+    reg         os_clr_125 = 0;      // 0x1B (toggles)
     reg         dbg_clr_125 = 0;     // 0x10 (one-cycle pulse into dbg_regfile.clr)
     always @(posedge clk125) begin
         dbg_clr_125 <= 1'b0;
@@ -243,6 +262,10 @@ module trace_ddr_stream_top #(
             8'h15: mm_phase_125 <= {csr_data_w[1:0], mm_phase_lo_125};
             8'h16: mm_relock_125 <= ~mm_relock_125;
             8'h17: clk_sel_125 <= csr_data_w[0];
+            8'h18: begin os_en_125 <= csr_data_w[0]; os_vote_125 <= csr_data_w[1]; end
+            8'h19: os_dly_125   <= csr_data_w[4:0];
+            8'h1A: os_blank_125 <= csr_data_w[4:0];
+            8'h1B: os_clr_125   <= ~os_clr_125;
             8'h08: width_csr      <= (csr_data_w == 8'd2) ? 2'd1 :
                                      (csr_data_w == 8'd1) ? 2'd2 : 2'd0;
             8'h09: selftest_csr   <= csr_data_w[0];
@@ -261,6 +284,8 @@ module trace_ddr_stream_top #(
     wire        mm_locked_200, mm_busy_200, mm_to_200;
     wire signed [9:0] mm_phase_200;
     wire [7:0]  mm_lost_200;
+    wire [7:0]  os_per_rf_200, os_per_fr_200;
+    wire [15:0] os_rej_200, os_bytes_200;
     trace_capture_a7 #(
         .CLK_BUF   (USE_MMCM == 2 ? "DUAL" : USE_MMCM ? "MMCM" : "BUFR_IO"),
         .IDLY_INIT (IDLY_INIT),
@@ -277,6 +302,15 @@ module trace_ddr_stream_top #(
         .sel_mmcm     (clk_sel_125),
         .phase_tgt    (mm_phase_125),    // synced to clk200 inside
         .relock_tog   (mm_relock_125),
+        .os_en        (os_en_125),
+        .os_vote      (os_vote_125),
+        .os_dly       (os_dly_125),
+        .os_blank     (os_blank_125),
+        .os_clr       (os_clr_125),
+        .os_per_rf    (os_per_rf_200),
+        .os_per_fr    (os_per_fr_200),
+        .os_rejects   (os_rej_200),
+        .os_bytes     (os_bytes_200),
         .mm_locked    (mm_locked_200),
         .mm_phase     (mm_phase_200),
         .mm_busy      (mm_busy_200),
@@ -574,6 +608,18 @@ module trace_ddr_stream_top #(
     //   bit5  run-time IDELAY tap of the data lanes (CSR 0x05 / 0x06)
     //   bit6  sampling clock from an MMCM with a run-time phase (CSR 0x14..0x16)
     //   bit7  run-time choice between TRACECLK direct and the MMCM (CSR 0x17)
+    //   FEATURES2 bit0  oversampling capture (CSR 0x18..0x1B, readouts 0xFF9A..0xFFA3)
+    localparam [7:0] FEATURES2 = 8'b0000_0001;
+    // The oversampler's status lives in clk200; the readout reads it through two
+    // flops (diagnostic values, a torn read is harmless).
+    reg [7:0]  os_rf_s1 = 0, os_rf_s2 = 0, os_fr_s1 = 0, os_fr_s2 = 0;
+    reg [15:0] os_rej_s1 = 0, os_rej_s2 = 0, os_by_s1 = 0, os_by_s2 = 0;
+    always @(posedge clk125) begin
+        os_rf_s1 <= os_per_rf_200;  os_rf_s2 <= os_rf_s1;
+        os_fr_s1 <= os_per_fr_200;  os_fr_s2 <= os_fr_s1;
+        os_rej_s1 <= os_rej_200;    os_rej_s2 <= os_rej_s1;
+        os_by_s1 <= os_bytes_200;   os_by_s2 <= os_by_s1;
+    end
     localparam [7:0] FEATURES = (USE_MMCM == 2) ? 8'b1111_1110 :
                                 (USE_MMCM != 0) ? 8'b0111_1110 : 8'b0011_1110;
     // ============ Readout page mux (:5001) ============
@@ -643,9 +689,19 @@ module trace_ddr_stream_top #(
         (ext_addr == 16'hFF97) ? {6'b0, mm_ph_s2[9:8]} :
         (ext_addr == 16'hFF98) ? mm_lost_s2          :
         (ext_addr == 16'hFF99) ? {7'b0, (USE_MMCM == 2) ? clk_sel_125 : (USE_MMCM == 1)} :
+        (ext_addr == 16'hFF9A) ? FEATURES2           :
+        (ext_addr == 16'hFF9B) ? os_rf_s2            :
+        (ext_addr == 16'hFF9C) ? os_fr_s2            :
+        (ext_addr == 16'hFF9D) ? os_rej_s2[7:0]      :
+        (ext_addr == 16'hFF9E) ? os_rej_s2[15:8]     :
+        (ext_addr == 16'hFF9F) ? os_by_s2[7:0]       :
+        (ext_addr == 16'hFFA0) ? os_by_s2[15:8]      :
+        (ext_addr == 16'hFFA1) ? {6'b0, os_vote_125, os_en_125} :
+        (ext_addr == 16'hFFA2) ? {3'b0, os_dly_125}  :
+        (ext_addr == 16'hFFA3) ? {3'b0, os_blank_125} :
         8'h00;
     wire ring_page = (ext_addr[15:8] == 8'hFF) &&
-                     (ext_addr[7:4] >= 4'h5) && (ext_addr[7:4] <= 4'h9);
+                     (ext_addr[7:4] >= 4'h5) && (ext_addr[7:4] <= 4'hA);
     wire [7:0]  ext_data;
     assign      ext_data = dbg_page  ? dbg_rdata   :
                            ring_page ? ring_status : 8'h00;

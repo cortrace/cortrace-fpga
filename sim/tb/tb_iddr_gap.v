@@ -55,6 +55,7 @@ module tb_iddr_gap;
         .rst(1'b0), .ref_200m(ref_200m),
         .trace_clk_p(trace_clk), .trace_data_p(tdata),
         .test_src_en(1'b0), .idly_tap({4{5'd16}}),
+        .os_en(1'b0), .os_vote(1'b0), .os_dly(5'd5), .os_blank(5'd3), .os_clr(1'b0),
         .trace_clk(trace_clk_o), .trace_a(ta), .trace_b(tb),
         .cap_byte(cap_byte), .cap_valid(cap_valid)
     );

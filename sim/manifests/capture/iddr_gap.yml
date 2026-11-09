@@ -3,6 +3,7 @@ description: "IDDR source-sync capture with a stopping TRACECLK — no phantom b
 sources:
   - sim/tb/tb_iddr_gap.v
   - rtl/trace_capture_a7.v
+  - rtl/trace_oversample.v
   - sim/tb/xil_stubs.v
   - rtl/external/verilog-ethernet/lib/axis/rtl/axis_async_fifo.v
 expect:

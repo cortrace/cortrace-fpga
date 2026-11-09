@@ -1,0 +1,12 @@
+name: capture_mux
+description: "trace_capture_a7: IDDR and oversampling paths switched at run time; oversampled bytes exact after every switch, no X"
+sources:
+  - sim/tb/tb_capture_mux.v
+  - rtl/trace_capture_a7.v
+  - rtl/trace_oversample.v
+  - sim/tb/xil_stubs.v
+  - rtl/external/verilog-ethernet/lib/axis/rtl/axis_async_fifo.v
+expect:
+  contains: "RESULT=ALL_PASS"
+tags: [capture]
+timeout_s: 60

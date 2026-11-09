@@ -98,6 +98,18 @@ module trace_capture_a7 #(
     input  wire        sel_mmcm,      // DUAL: 0 = TRACECLK direct, 1 = MMCM clock
     input  wire signed [9:0] phase_tgt,
     input  wire        relock_tog,
+    // Oversampling capture (trace_oversample), for edge-aligned targets. All
+    // quasi-static, any clock domain; with os_en = 1 the cap_* outputs come from
+    // it instead of the IDDR path.
+    input  wire        os_en,
+    input  wire        os_vote,
+    input  wire [4:0]  os_dly,
+    input  wire [4:0]  os_blank,
+    input  wire        os_clr,       // toggles: clear the oversampler's status
+    output wire [7:0]  os_per_rf,    // status, ref_200m domain
+    output wire [7:0]  os_per_fr,
+    output wire [15:0] os_rejects,
+    output wire [15:0] os_bytes,
     output wire        mm_locked,
     output wire signed [9:0] mm_phase,
     output wire        mm_busy,
@@ -124,6 +136,8 @@ module trace_capture_a7 #(
     // output while the fabric uses the (divide-by-1) BUFR output.
     // ------------------------------------------------------------------
     wire trace_clk_ibuf;
+    wire [7:0] cap_byte_i;
+    wire       cap_valid_i;
     wire trace_clk_io;     // -> IDDR C
     IBUF u_ibuf_clk (.I(trace_clk_p), .O(trace_clk_ibuf));
 
@@ -402,10 +416,46 @@ module trace_capture_a7 #(
             .m_status_depth(), .m_status_depth_commit(), .m_status_overflow(),
             .m_status_bad_frame(), .m_status_good_frame()
         );
-        assign cap_valid = fifo_m_valid & fifo_m_ready;
-        assign cap_byte  = fifo_m_data;
+        assign cap_valid_i = fifo_m_valid & fifo_m_ready;
+        assign cap_byte_i  = fifo_m_data;
     end
     endgenerate
+    // ------------------------------------------------------------------
+    // Oversampling path: the pins sampled by ref_200m, a nibble taken a set time
+    // after each TRACECLK edge. Its settings are quasi-static; two flops bring
+    // them into ref_200m.
+    // ------------------------------------------------------------------
+    (* ASYNC_REG = "TRUE" *) reg os_en_s0 = 1'b0, os_en_s1 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg os_vote_s0 = 1'b0, os_vote_s1 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [4:0] os_dly_s0 = 5'd0, os_dly_s1 = 5'd0;
+    (* ASYNC_REG = "TRUE" *) reg [4:0] os_blk_s0 = 5'd0, os_blk_s1 = 5'd0;
+    always @(posedge ref_200m) begin
+        os_en_s0   <= os_en;     os_en_s1   <= os_en_s0;
+        os_vote_s0 <= os_vote;   os_vote_s1 <= os_vote_s0;
+        os_dly_s0  <= os_dly;    os_dly_s1  <= os_dly_s0;
+        os_blk_s0  <= os_blank;  os_blk_s1  <= os_blk_s0;
+    end
+    wire [7:0] os_byte;
+    wire       os_valid;
+    trace_oversample u_os (
+        .clk       (ref_200m),
+        .rst       (rst),
+        .en        (os_en_s1),
+        .vote      (os_vote_s1),
+        .dly       (os_dly_s1),
+        .blank     (os_blk_s1),
+        .clr       (os_clr),
+        .clk_pin   (trace_clk_ibuf),
+        .data_pin  (data_dly),
+        .cap_byte  (os_byte),
+        .cap_valid (os_valid),
+        .per_rf    (os_per_rf),
+        .per_fr    (os_per_fr),
+        .rejects   (os_rejects),
+        .bytes_out (os_bytes)
+    );
+    assign cap_byte  = os_en_s1 ? os_byte  : cap_byte_i;
+    assign cap_valid = os_en_s1 ? os_valid : cap_valid_i;
 
 endmodule
 

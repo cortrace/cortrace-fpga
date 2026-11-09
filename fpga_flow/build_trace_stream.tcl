@@ -38,6 +38,7 @@ synth_ip [get_ips]
 
 # ---- self-written datapath ----
 read_verilog $rtl/trace_capture_a7.v
+read_verilog $rtl/trace_oversample.v
 read_verilog $rtl/mmcm_phase_ctl.v
 read_verilog $rtl/ddr3/ddr3_ctrl.v
 read_verilog $rtl/ddr3/ddr3_wr_ctrl.v
@@ -161,7 +162,16 @@ set_false_path -from [get_pins rst_sync_reg[3]/C] \
 # quasi-static 2-FF crossings -- exclude the metastability-catcher stage.
 set_false_path -to [get_cells -hier -filter {NAME =~ *selftest_s0_reg* || \
                                               NAME =~ *src_fixed_s0_reg* || \
-                                              NAME =~ *tap_s1_reg*}]
+                                              NAME =~ *tap_s1_reg* || \
+                                              NAME =~ *os_en_s0_reg* || \
+                                              NAME =~ *os_vote_s0_reg* || \
+                                              NAME =~ *os_dly_s0_reg* || \
+                                              NAME =~ *os_blk_s0_reg* || \
+                                              NAME =~ *clr_s0_reg* || \
+                                              NAME =~ *os_rf_s1_reg* || \
+                                              NAME =~ *os_fr_s1_reg* || \
+                                              NAME =~ *os_rej_s1_reg* || \
+                                              NAME =~ *os_by_s1_reg*}]
 
 if {$use_mmcm == 2} {
     # Dual build: the clock constraint stays at the 12 ns of the XDC (83 MHz, so
