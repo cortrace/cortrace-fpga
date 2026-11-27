@@ -141,6 +141,29 @@ H743 跑 cachecliff 固件（`make CACHECLIFF=1`，`-DPLL_R_OVR` 和 `-DPLL_N_OV
 tap 15）只抓了一次，干净（322532 个 slice，无错误），没有重复，所以不能说 83.3 MHz 在默认比特流上
 一定稳。同一个相位在 coverage 档干净、timing 档不干净，原因没有查清。
 H743 的实际工作点是 56 MHz，75 MHz 稳定，认为没有回归。83.3 MHz 的 timing 档留作遗留问题。
+### S32K358 EVB 快脚 B 组（双模，M=16）
+日期：2026-11-27
+- 构建：`TRACE_USE_MMCM=2 TRACE_MMCM_MULT=16 TRACE_MMCM_CLKIN_NS=25.0 OUTBIT=trace_ddr_stream_dual_m16.bit`，
+  覆盖 600 到 1200 除以 16，即 37.5 到 75 MHz，盖住 40 MHz 和 48 MHz。时序全部满足，版本 v1.2.0，
+  features 里有 `MMCM sampling clock`、`selectable sampling clock`、`oversampling capture`。用
+  `fpga_flash.sh --sram` 载入，不写 flash。
+- **双模的 M 最大 17**：双模构建保持 XDC 里 TRACECLK 的 12 ns 约束（83.3 MHz），DRC 按它算 VCO，
+  M=24 在布线阶段报 `PDRC-34`（VCO 2000 MHz，上限 1440）。要覆盖更低的频率，得先改双模的约束。
+- 实测（EVB 上 trace 走 B 组 PTC1/PTC0/PTD9/PTD8/PTC17，飞线，探头已摘，IDELAY 抽头 16，4 位）：
+  | 引脚时钟 | PRBS | 真实 ETM（NuttX stress160 timing 档） |
+  |---|---|---|
+  | 40 MHz | 相位窗口约 5 ns 全部 100% | clean，lost-sync 0，overflow 0 |
+  | 48 MHz | 窗口宽，100% | 所有相位 LOSSY，lost-sync 约 450 每 0.4 s，原因没查 |
+  | 60 MHz | 55 到 77%，没有窗口 | 没测 |
+  | 80 MHz | 几乎没有数据 | 没测 |
+- 60 MHz 时采样 MMCM 反复失锁（半秒约 150 到 200 次；40、48 MHz 为 0），说明 FPGA 收到的 TRACECLK 在
+  60 MHz 不是干净时钟，和相位无关。原因没有用示波器看 FPGA 输入脚，推断是飞线或接收端。
+- 同一条链路用 200 MHz 过采样抓取，真实 ETM 在 26.7 和 40 MHz 都报 LOSSY，换 MMCM 后 40 MHz 为 clean，
+  所以过采样的结果不能用来评价引脚。
+- 读失锁计数的注意：`mmcm_unlock` 饱和在 255，改过几次频率就满了。要判断某个频率下是否失锁，
+  先把频率设好，再重新载入比特流（SRAM），读 `fpga health` 的 `mmcm_unlock`，抓一段后再读一次。
+- 双模比特流的上电抽头还是 16（§4b 里说要改成 24，没有改）。
+
 ## 6. 限制
 - 一个比特流只覆盖一个频率范围（M=14：42.9 到 85.7 MHz）。DRP 动态改倍频不能和精细移相同时
   用（XAPP888 的参考设计不支持开了精细移相的输出）。低于 42.9 MHz 时请用默认比特流，
